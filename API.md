@@ -25,6 +25,9 @@ with identical semantics upstream.
 | `cinder/db` | `GetSnapshotCount` | `SnapshotCount` |
 | `cinder/db` | `GetAllVolumes` | `VolumeGetAllWithAttachments` |
 | `glance/db` | `GetAllImages` | `ImageGetAll` |
+| `designate/db` | `ListZonesAndRecordsets` (zone details) | `ZoneGetAll` |
+| `designate/db` | `ListZonesAndRecordsets` (per-zone counts) | `RecordsetCountByZone` |
+| `designate/db` | `ListZonesAndRecordsets` (recordset details) | `RecordsetGetAllWithStatus` |
 | `heat/db` | `GetStackMetrics` | `StackGetAll` |
 | `ironic/db` | `GetNodeMetrics` | `GetNodeList` |
 | `keystone/db` | `GetProjectMetrics` | `ListProjects` |
@@ -62,6 +65,7 @@ with identical semantics upstream.
 - [Nova API database](https://github.com/openstack/nova/tree/master/nova/db/api) and [objects](https://github.com/openstack/nova/tree/master/nova/objects): flavor, aggregate, and quota data.
 - [Cinder DB API](https://github.com/openstack/cinder/blob/master/cinder/db/api.py): `volume_get`, `volume_get_all`, `volume_type_get_all`, `service_get_all`.
 - [Glance DB API](https://github.com/openstack/glance/blob/master/glance/db/sqlalchemy/api.py): `image_get`, `image_get_all`.
+- [Designate storage](https://github.com/openstack/designate/blob/master/designate/storage/sqlalchemy/__init__.py): `find_zones`, `find_recordsets`, `count_recordsets`. The library also follows [Designate's UUID conversion](https://github.com/openstack/designate/blob/master/designate/storage/sqlalchemy/types.py) and [recordset status precedence](https://github.com/openstack/designate/blob/master/designate/objects/recordset.py).
 - [Ironic DB API](https://github.com/openstack/ironic/blob/master/ironic/db/api.py) and [Magnum DB API](https://github.com/openstack/magnum/blob/master/magnum/db/api.py): `get_node_list`, `get_cluster_list`.
 - [Heat DB API](https://github.com/openstack/heat/blob/master/heat/db/api.py): `stack_get_all`.
 - [Manila DB API](https://github.com/openstack/manila/blob/master/manila/db/api.py): share operations; the instance join is an explicit extension.
@@ -77,6 +81,7 @@ with identical semantics upstream.
 - Current exporter queries retain their existing deleted/hidden/status predicates; they are not full upstream administrative listings.
 - Errors are Go/database errors; absent single resources return `sql.ErrNoRows` rather than Python service-specific exceptions.
 - Aggregate queries such as `QuotaGetAllWithUsage`, `GetResourceProviderInventories`, and `GetResourceCountsByProject` are explicitly library extensions.
+- Designate returns canonical zone and recordset UUIDs and excludes soft-deleted zones. `RecordsetCountByZone` includes zero-count zones and can run without reading individual records. `RecordsetGetAllWithStatus` uses the child precedence `ERROR`, `PENDING`, `ACTIVE`, `DELETED` and returns `ACTIVE` for an empty recordset. Recordsets with a NULL `zone_id` have no visible zone and are omitted.
 - No cross-cell routing or historic schema negotiation is performed. Nova archive access is explicitly selected with `InstanceFilters.Archive`.
 
 ## Resource lifecycle and metadata reads

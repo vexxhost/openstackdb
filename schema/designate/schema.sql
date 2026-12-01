@@ -9,10 +9,10 @@ CREATE TABLE zones (
 
 CREATE TABLE recordsets (
     id CHAR(32) NOT NULL PRIMARY KEY,
-    zone_id CHAR(32),
+    zone_id CHAR(32) NOT NULL,
     name VARCHAR(255) NOT NULL,
     type VARCHAR(16) NOT NULL,
-    FOREIGN KEY (zone_id) REFERENCES zones(id) ON DELETE CASCADE
+    CONSTRAINT recordsets_zone_fk FOREIGN KEY (zone_id) REFERENCES zones(id) ON DELETE CASCADE
 );
 
 CREATE TABLE records (

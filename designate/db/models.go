@@ -16,7 +16,7 @@ type Record struct {
 
 type Recordset struct {
 	ID     string
-	ZoneID sql.NullString
+	ZoneID string
 	Name   string
 	Type   string
 }
