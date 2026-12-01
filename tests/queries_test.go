@@ -4,8 +4,10 @@ package tests
 
 import (
 	"context"
+	"database/sql"
 	"github.com/stretchr/testify/require"
 	cinder "github.com/vexxhost/openstackdb/cinder/db"
+	designate "github.com/vexxhost/openstackdb/designate/db"
 	glance "github.com/vexxhost/openstackdb/glance/db"
 	heat "github.com/vexxhost/openstackdb/heat/db"
 	"github.com/vexxhost/openstackdb/internal/testutil"
@@ -99,6 +101,90 @@ func TestGlanceQueries(t *testing.T) {
 	_, err = q.ImageGetAll(ctx)
 	require.NoError(t, err, "ImageGetAll")
 }
+
+func TestDesignateZonesWithRecordsets(t *testing.T) {
+	conn := testutil.NewMySQLContainer(t, "designate", "../sql/designate/schema.sql")
+	queries := designate.New(conn)
+	ctx := context.Background()
+
+	zones, err := queries.ZoneGetAll(ctx)
+	require.NoError(t, err)
+	require.Empty(t, zones)
+	counts, err := queries.RecordsetCountByZone(ctx)
+	require.NoError(t, err)
+	require.Empty(t, counts)
+	recordsets, err := queries.RecordsetGetAllWithStatus(ctx)
+	require.NoError(t, err)
+	require.Empty(t, recordsets)
+
+	testutil.SeedSQL(t, conn,
+		`INSERT INTO zones (id, name, tenant_id, status, type, deleted) VALUES
+		 ('a86dba5800434cc6a1bb69d5e86f3ca3', 'example.org.', 'project-1', 'ACTIVE', 'PRIMARY', '0'),
+		 ('2150b1bfdee242219d8511f7886fb15f', 'empty.example.', NULL, 'PENDING', 'SECONDARY', '0'),
+		 ('23527f480fa04efc82264f2468c7c40e', 'deleted.example.', 'project-1', 'DELETED', 'PRIMARY', '23527f480fa04efc82264f2468c7c40e')`,
+		`INSERT INTO recordsets (id, zone_id, name, type) VALUES
+		 ('10000000000040008000000000000001', 'a86dba5800434cc6a1bb69d5e86f3ca3', 'error.example.org.', 'A'),
+		 ('10000000000040008000000000000002', 'a86dba5800434cc6a1bb69d5e86f3ca3', 'pending.example.org.', 'A'),
+		 ('10000000000040008000000000000003', 'a86dba5800434cc6a1bb69d5e86f3ca3', 'active.example.org.', 'A'),
+		 ('10000000000040008000000000000004', 'a86dba5800434cc6a1bb69d5e86f3ca3', 'deleted.example.org.', 'A'),
+		 ('10000000000040008000000000000005', 'a86dba5800434cc6a1bb69d5e86f3ca3', 'empty.example.org.', 'TXT'),
+		 ('10000000000040008000000000000006', '23527f480fa04efc82264f2468c7c40e', 'deleted.example.', 'NS')`,
+		`INSERT INTO records (id, recordset_id, status) VALUES
+		 ('1', '10000000000040008000000000000001', 'PENDING'), ('2', '10000000000040008000000000000001', 'ERROR'),
+		 ('3', '10000000000040008000000000000002', 'ACTIVE'), ('4', '10000000000040008000000000000002', 'PENDING'),
+		 ('5', '10000000000040008000000000000003', 'DELETED'), ('6', '10000000000040008000000000000003', 'ACTIVE'),
+		 ('7', '10000000000040008000000000000004', 'DELETED')`,
+	)
+
+	checkVisibleRows := func(t *testing.T) {
+		t.Helper()
+		const zoneID = "a86dba58-0043-4cc6-a1bb-69d5e86f3ca3"
+		const emptyZoneID = "2150b1bf-dee2-4221-9d85-11f7886fb15f"
+		tenantID := sql.NullString{String: "project-1", Valid: true}
+		zones, err := queries.ZoneGetAll(ctx)
+		require.NoError(t, err)
+		require.ElementsMatch(t, []designate.ZoneGetAllRow{
+			{ID: zoneID, Name: "example.org.", TenantID: tenantID, Status: "ACTIVE", Type: "PRIMARY"},
+			{ID: emptyZoneID, Name: "empty.example.", Status: "PENDING", Type: "SECONDARY"},
+		}, zones)
+
+		counts, err := queries.RecordsetCountByZone(ctx)
+		require.NoError(t, err)
+		require.ElementsMatch(t, []designate.RecordsetCountByZoneRow{
+			{ZoneID: zoneID, ZoneName: "example.org.", TenantID: tenantID, RecordsetCount: 5},
+			{ZoneID: emptyZoneID, ZoneName: "empty.example.", RecordsetCount: 0},
+		}, counts)
+
+		recordsets, err := queries.RecordsetGetAllWithStatus(ctx)
+		require.NoError(t, err)
+		require.Len(t, recordsets, 5)
+		statuses := make(map[string]string, len(recordsets))
+		for _, row := range recordsets {
+			require.Equal(t, zoneID, row.ZoneID)
+			require.Equal(t, "example.org.", row.ZoneName)
+			statuses[row.ID] = row.Status
+		}
+		require.Equal(t, map[string]string{
+			"10000000-0000-4000-8000-000000000001": "ERROR",
+			"10000000-0000-4000-8000-000000000002": "PENDING",
+			"10000000-0000-4000-8000-000000000003": "ACTIVE",
+			"10000000-0000-4000-8000-000000000004": "DELETED",
+			"10000000-0000-4000-8000-000000000005": "ACTIVE",
+		}, statuses)
+	}
+	t.Run("non-null zone ID", checkVisibleRows)
+	t.Run("nullable zone ID", func(t *testing.T) {
+		testutil.SeedSQL(t, conn,
+			`ALTER TABLE recordsets DROP FOREIGN KEY recordsets_zone_fk`,
+			`ALTER TABLE recordsets MODIFY zone_id CHAR(32) NULL`,
+			`ALTER TABLE recordsets ADD CONSTRAINT recordsets_zone_fk FOREIGN KEY (zone_id) REFERENCES zones(id) ON DELETE CASCADE`,
+			`INSERT INTO recordsets (id, zone_id, name, type) VALUES
+			 ('10000000000040008000000000000007', NULL, 'orphan.example.', 'A')`,
+		)
+		checkVisibleRows(t)
+	})
+}
+
 func TestKeystoneQueries(t *testing.T) {
 	ctx := context.Background()
 	conn := testutil.NewMySQLContainer(t, "keystone", "../sql/keystone/schema.sql")
