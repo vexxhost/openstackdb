@@ -6,6 +6,7 @@ import (
 	"context"
 	"github.com/stretchr/testify/require"
 	cinder "github.com/vexxhost/openstackdb/cinder/db"
+	designate "github.com/vexxhost/openstackdb/designate/db"
 	glance "github.com/vexxhost/openstackdb/glance/db"
 	heat "github.com/vexxhost/openstackdb/heat/db"
 	"github.com/vexxhost/openstackdb/internal/testutil"
@@ -99,6 +100,51 @@ func TestGlanceQueries(t *testing.T) {
 	_, err = q.ImageGetAll(ctx)
 	require.NoError(t, err, "ImageGetAll")
 }
+
+func TestDesignateZonesWithRecordsets(t *testing.T) {
+	conn := testutil.NewMySQLContainer(t, "designate", "../sql/designate/schema.sql")
+	queries := designate.New(conn)
+
+	rows, err := queries.ZoneGetAllWithRecordsets(context.Background())
+	require.NoError(t, err)
+	require.Empty(t, rows)
+
+	testutil.SeedSQL(t, conn,
+		`INSERT INTO zones (id, name, tenant_id, status, type, deleted) VALUES
+		 ('zone-1', 'example.org.', 'project-1', 'ACTIVE', 'PRIMARY', '0'),
+		 ('empty-zone', 'empty.example.', NULL, 'PENDING', 'SECONDARY', '0'),
+		 ('deleted-zone', 'deleted.example.', 'project-1', 'DELETED', 'PRIMARY', 'deleted-zone')`,
+		`INSERT INTO recordsets (id, zone_id, name, type) VALUES
+		 ('error', 'zone-1', 'error.example.org.', 'A'),
+		 ('pending', 'zone-1', 'pending.example.org.', 'A'),
+		 ('active', 'zone-1', 'active.example.org.', 'A'),
+		 ('deleted', 'zone-1', 'deleted.example.org.', 'A'),
+		 ('empty', 'zone-1', 'empty.example.org.', 'TXT'),
+		 ('hidden', 'deleted-zone', 'deleted.example.', 'NS')`,
+		`INSERT INTO records (id, recordset_id, status) VALUES
+		 ('1', 'error', 'PENDING'), ('2', 'error', 'ERROR'),
+		 ('3', 'pending', 'ACTIVE'), ('4', 'pending', 'PENDING'),
+		 ('5', 'active', 'DELETED'), ('6', 'active', 'ACTIVE'),
+		 ('7', 'deleted', 'DELETED')`,
+	)
+
+	rows, err = queries.ZoneGetAllWithRecordsets(context.Background())
+	require.NoError(t, err)
+	require.Len(t, rows, 6)
+	statuses := make(map[string]string)
+	for _, row := range rows {
+		if !row.RecordsetID.Valid {
+			require.Equal(t, "empty-zone", row.ZoneID)
+			continue
+		}
+		require.Equal(t, "zone-1", row.ZoneID)
+		statuses[row.RecordsetID.String] = row.RecordsetStatus
+	}
+	require.Equal(t, map[string]string{
+		"error": "ERROR", "pending": "PENDING", "active": "ACTIVE", "deleted": "DELETED", "empty": "ACTIVE",
+	}, statuses)
+}
+
 func TestKeystoneQueries(t *testing.T) {
 	ctx := context.Background()
 	conn := testutil.NewMySQLContainer(t, "keystone", "../sql/keystone/schema.sql")

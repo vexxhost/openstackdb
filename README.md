@@ -16,6 +16,7 @@ repository objects. Placement queries live under `placement/objects`.
 | `nova/db/api` | `FlavorGetAll`, `AggregateGetAll`, quota projections |
 | `cinder/db` | `ServiceGetAll`, `QuotaGetProjectLimits`, `QuotaUsageGetAll` |
 | `glance/db` | `ImageGetAll` |
+| `designate/db` | `ZoneGetAllWithRecordsets` |
 | `keystone/db` | `ListProjects`, `ListDomains`, `ListUsers` |
 | `heat/db` | `StackGetAll` |
 | `ironic/db` | `GetNodeList` |
