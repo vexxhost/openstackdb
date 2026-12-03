@@ -63,7 +63,7 @@ with identical semantics upstream.
 
 - [Nova main database API](https://github.com/openstack/nova/blob/master/nova/db/main/api.py): `instance_get_by_uuid`, `instance_get_all_by_filters`, `service_get_all`, `compute_node_get_all`.
 - [Nova API database](https://github.com/openstack/nova/tree/master/nova/db/api) and [objects](https://github.com/openstack/nova/tree/master/nova/objects): flavor, aggregate, and quota data.
-- [Cinder DB API](https://github.com/openstack/cinder/blob/master/cinder/db/api.py): `volume_get`, `volume_get_all`, `volume_type_get_all`, `service_get_all`.
+- [Cinder DB API](https://github.com/openstack/cinder/blob/master/cinder/db/api.py): `volume_get`, `volume_get_all`, `volume_type_get_all`, `service_get_all`, `quota_get_all_by_project`, `quota_usage_get_all_by_project`, `quota_class_get_defaults`.
 - [Glance DB API](https://github.com/openstack/glance/blob/master/glance/db/sqlalchemy/api.py): `image_get`, `image_get_all`.
 - [Designate storage](https://github.com/openstack/designate/blob/master/designate/storage/sqlalchemy/__init__.py): `find_zones`, `find_recordsets`, `count_recordsets`. The library also follows [Designate's UUID conversion](https://github.com/openstack/designate/blob/master/designate/storage/sqlalchemy/types.py) and [recordset status precedence](https://github.com/openstack/designate/blob/master/designate/objects/recordset.py).
 - [Ironic DB API](https://github.com/openstack/ironic/blob/master/ironic/db/api.py) and [Magnum DB API](https://github.com/openstack/magnum/blob/master/magnum/db/api.py): `get_node_list`, `get_cluster_list`.
@@ -82,6 +82,7 @@ with identical semantics upstream.
 - Errors are Go/database errors; absent single resources return `sql.ErrNoRows` rather than Python service-specific exceptions.
 - Aggregate queries such as `QuotaGetAllWithUsage`, `GetResourceProviderInventories`, and `GetResourceCountsByProject` are explicitly library extensions.
 - Designate returns canonical zone and recordset UUIDs and excludes soft-deleted zones. `RecordsetCountByZone` includes zero-count zones and can run without reading individual records. `RecordsetGetAllWithStatus` uses the child precedence `ERROR`, `PENDING`, `ACTIVE`, `DELETED` and returns `ACTIVE` for an empty recordset. Recordsets with a NULL `zone_id` have no visible zone and are omitted.
+- Cinder quota queries exclude NULL and empty project IDs because Cinder quota rows belong to Keystone projects. The older Cinder exporter quota queries are unchanged.
 - No cross-cell routing or historic schema negotiation is performed. Nova archive access is explicitly selected with `InstanceFilters.Archive`.
 
 ## Resource lifecycle and metadata reads
@@ -99,3 +100,38 @@ lifecycle metadata. Their fixed current-resource queries remain unchanged for
 exporter consumers. Deleted volume types and legacy type tables are only read
 when explicitly requested. Legacy table availability is a caller/deployment
 concern; errors are propagated rather than hidden.
+
+### Cinder quota accounting
+
+| Go operation | Upstream naming source | Scope |
+| --- | --- | --- |
+| `QuotaGetAllByProject` | [Cinder `quota_get_all_by_project`](https://github.com/openstack/cinder/blob/master/cinder/db/api.py) | Reads `quotas` for every project at once; raw rows instead of a per-project dictionary. |
+| `QuotaUsageGetAllByProject` | [Cinder `quota_usage_get_all_by_project`](https://github.com/openstack/cinder/blob/master/cinder/db/api.py) | Reads `quota_usages` for every project at once; raw `in_use`/`reserved` rows. Usage is Cinder's cached accounting. |
+| `QuotaClassGetDefaults` | [Cinder `quota_class_get_defaults`](https://github.com/openstack/cinder/blob/master/cinder/db/api.py) | Reads the `default` class from `quota_classes`; raw rows instead of a dictionary. |
+| `ParseQuotaResource` | Cinder `VolumeTypeResource` key format in [`cinder/quota.py`](https://github.com/openstack/cinder/blob/master/cinder/quota.py) | Splits `<part>_<volume type name>` keys. Hand-written; re-check the global resource list on Cinder upgrades. |
+
+Rows with a NULL or empty project ID are excluded: Cinder quota rows belong to
+Keystone projects. Results are ordered by project, resource and row ID, so
+callers that collapse duplicates get a stable result. Duplicate active rows,
+NULL limits, zero limits and `-1` (unlimited) are returned as stored. The
+existing exporter queries `QuotaGetProjectLimits`, `QuotaUsageGetAll` and
+`QuotaGetAllWithUsage` keep their behavior.
+
+Limits and usage are read separately, so usage also covers projects that have
+no limit overrides. Usage is Cinder's cached accounting, not a live count of
+volumes and snapshots. It can drift from the real resources until Cinder
+refreshes it. `reserved` already counts open reservations.
+
+Resource keys are either global (`volumes`, `gigabytes`, `snapshots`, `backups`,
+`backup_gigabytes`, `per_volume_gigabytes`, `groups`) or per volume type, built
+as `<part>_<volume type name>` where the part is `volumes`, `gigabytes` or
+`snapshots`. Per-type and global accounting describe the same allocations, so
+never add them together. Use `ParseQuotaResource` to split a key. Don't split
+on the first underscore: that misreads `backup_gigabytes` and type names that
+contain underscores. Keys hold the volume type's name, not its ID. Cinder
+rewrites them when a type is renamed, but keeps them after a type is deleted,
+so a parsed name may not match any type from `VolumeTypeGetAll`.
+
+Callers resolve effective limits: a project override, then the `default` class,
+then service configuration. The `quota_classes` schema is a test and
+code-generation fixture, not a production migration.
