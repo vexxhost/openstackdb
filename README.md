@@ -21,7 +21,7 @@ repository objects. Placement queries live under `placement/objects`.
 | `heat/db` | `StackGetAll` |
 | `ironic/db` | `GetNodeList` |
 | `magnum/db` | `GetClusterList` |
-| `manila/db` | `ShareGetAllWithInstances` |
+| `manila/db` | `ShareGetAllWithInstances`, `ShareGetInventory`, `QuotaGetAllByProject`, `QuotaUsageGetAllByProject` |
 | `neutron/db` | `GetAgents`, `GetHARouterAgentPortBindingsWithAgents`, `GetRouters` |
 | `octavia/db/repositories` | `PoolRepository`, `LoadBalancerRepository`, `AmphoraRepository` |
 | `placement/objects` | Resource provider inventory and allocation projections |
