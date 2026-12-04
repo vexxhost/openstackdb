@@ -53,6 +53,8 @@ with identical semantics upstream.
 | `octavia/db/repositories` | `GetAllPools` | `PoolGetAll` |
 | `octavia/db/repositories` | `GetAllLoadBalancersWithVip` | `LoadBalancerGetAllWithVIP` |
 | `octavia/db/repositories` | `GetAllAmphora` | `AmphoraGetAll` |
+| `octavia/db/repositories` | — | `QuotaGetAll` (`QuotaRepository.GetAll`) |
+| `octavia/db/repositories` | — | `QuotaUsageGetAll` (`QuotaRepository.GetUsage`) |
 | `placement/objects` | `GetResourceMetrics` | `GetResourceProviderInventories` |
 | `placement/objects` | `GetAllocationsByProject` | `GetAllocationsByProject` |
 | `placement/objects` | `GetConsumerCountByProject` | `GetConsumerCountByProject` |
@@ -80,7 +82,8 @@ with identical semantics upstream.
 - The filtered APIs support exact membership and lifetime overlap, not every upstream regex, pagination, eager-loading, or authorization option.
 - Current exporter queries retain their existing deleted/hidden/status predicates; they are not full upstream administrative listings.
 - Errors are Go/database errors; absent single resources return `sql.ErrNoRows` rather than Python service-specific exceptions.
-- Aggregate queries such as `QuotaGetAllWithUsage`, `GetResourceProviderInventories`, and `GetResourceCountsByProject` are explicitly library extensions.
+- Aggregate queries such as `QuotaGetAllWithUsage`, `GetResourceProviderInventories`, `GetResourceCountsByProject`, and Octavia `QuotaUsageGetAll` are explicitly library extensions. Octavia `QuotaUsageGetAll` recounts objects with `check_quota_met`'s predicate; Octavia itself enforces against the cached `in_use_*` counters that `QuotaGetAll` returns.
+- Owner filtering follows each service: Neutron keeps empty-string project IDs because Neutron creates real objects with them (for example L3 HA networks and ports), while Octavia excludes them because it rejects empty project IDs.
 - Designate returns canonical zone and recordset UUIDs and excludes soft-deleted zones. `RecordsetCountByZone` includes zero-count zones and can run without reading individual records. `RecordsetGetAllWithStatus` uses the child precedence `ERROR`, `PENDING`, `ACTIVE`, `DELETED` and returns `ACTIVE` for an empty recordset. Recordsets with a NULL `zone_id` have no visible zone and are omitted.
 - Cinder quota queries exclude NULL and empty project IDs because Cinder quota rows belong to Keystone projects. The older Cinder exporter quota queries are unchanged.
 - No cross-cell routing or historic schema negotiation is performed. Nova archive access is explicitly selected with `InstanceFilters.Archive`.
@@ -135,3 +138,39 @@ so a parsed name may not match any type from `VolumeTypeGetAll`.
 Callers resolve effective limits: a project override, then the `default` class,
 then service configuration. The `quota_classes` schema is a test and
 code-generation fixture, not a production migration.
+
+### Octavia quotas
+
+| Go operation | Upstream naming source | Scope |
+| --- | --- | --- |
+| `QuotaGetAll` (`QuotaRepository.GetAll`) | [Octavia `QuotasRepository`](https://github.com/openstack/octavia/blob/master/octavia/db/repositories.py) | Stored limits and cached `in_use_*` counters for every project at once; NULL and empty project IDs excluded. |
+| `QuotaUsageGetAll` (`QuotaRepository.GetUsage`) | Octavia `Repositories.check_quota_met` recount predicate | Library extension: recounts all seven quota resources for every project; scans seven unindexed object tables. |
+
+`NewQuotaRepository(db).GetAll(ctx)` / `QuotaGetAll` returns one `Quota` row per
+project with the stored limits for load balancers, listeners, pools, health
+monitors, members, L7 policies and L7 rules, plus Octavia's cached `in_use_*`
+counters. Each value is a `sql.NullInt32`. A NULL limit means no explicit
+override, and zero and -1 remain distinct values; the caller resolves configured
+defaults. The `in_use_*` counters are what Octavia's `check_quota_met` and
+`decrement_quota` enforce against. A NULL or zero counter means Octavia will
+recount on its next quota check for that project.
+
+`QuotaRepository.GetUsage` / `QuotaUsageGetAll` rebuilds project counts for all
+seven quota resources independently, using the same predicate Octavia uses when
+it recounts: the object's own `project_id` and `provisioning_status != 'DELETED'`.
+Counts include ERROR and pending statuses. Each object uses its own project and
+status, including children of deleted parents or parents owned by another project,
+and there are no parent joins to multiply counts. Results contain only nonzero
+project/resource groups, including projects without quota rows, with int64 usage.
+
+The two reads answer different questions. `in_use_*` is what Octavia enforces
+today, and `GetUsage` is what those counters should be. Compare them to detect
+counter drift, which persists until Octavia reconciles it. Octavia defines no
+index on `project_id` or `provisioning_status`, so `GetUsage` scans all seven
+object tables. `GetAll` reads only the `quotas` table and is cheap enough for
+every scrape. Run `GetUsage` as a less frequent drift check on large deployments.
+
+Both reads exclude NULL and empty project IDs. Octavia rejects empty project IDs
+(`MissingProjectID`), so such rows can never hold quota. The schema fixtures
+contain only fields needed for these tests, not a complete OpenStack migration.
+The MariaDB integration test is `TestOctaviaQuotas` in `tests/` and requires Docker.

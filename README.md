@@ -23,7 +23,7 @@ repository objects. Placement queries live under `placement/objects`.
 | `magnum/db` | `GetClusterList` |
 | `manila/db` | `ShareGetAllWithInstances` |
 | `neutron/db` | `GetAgents`, `GetHARouterAgentPortBindingsWithAgents`, `GetRouters` |
-| `octavia/db/repositories` | `PoolRepository`, `LoadBalancerRepository`, `AmphoraRepository` |
+| `octavia/db/repositories` | `PoolRepository`, `LoadBalancerRepository`, `AmphoraRepository`, `QuotaRepository` |
 | `placement/objects` | Resource provider inventory and allocation projections |
 
 ## Example
